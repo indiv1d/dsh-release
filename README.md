@@ -44,6 +44,29 @@ node scripts/delete-forgejo-packages.mjs --type npm --name '@deepseek-ai/*' --ve
 node scripts/delete-forgejo-packages.mjs --type generic --name deepseek-harness --version 0.2.3-alpha.4 --yes
 ```
 
+## Publishing locally
+
+When the GitHub-hosted runner's upload path to Forgejo is slow, download the
+completed build artifacts and publish them from your own machine:
+
+```sh
+gh run download <run-id> -R indiv1d/dsh-release -n npm-tarballs      -D artifacts
+gh run download <run-id> -R indiv1d/dsh-release -n windows-installer -D artifacts/windows
+gh run download <run-id> -R indiv1d/dsh-release -n macos-installer   -D artifacts/macos
+gh run download <run-id> -R indiv1d/dsh-release -n release-meta      -D artifacts/meta
+
+export FORGEJO_TOKEN=...   # write:package
+node scripts/publish-locally.mjs --artifacts ./artifacts --concurrency 8
+```
+
+The layout is `artifacts/npm`, `artifacts/npm-vendor`, `artifacts/npm-native`,
+`artifacts/windows`, `artifacts/macos`, and `artifacts/meta/meta.json`. The
+command mirrors external `@deepseek-ai` packages, publishes the npm tarballs,
+optionally verifies a clean install with `--verify`, then uploads the
+installers, update manifests, tarball archive, `BUILD.txt`, and `SHA256SUMS` to
+the generic package. Use `--dry-run` to validate the artifacts without network
+writes.
+
 ## Publishing an existing build
 
 Publication is a separate reusable workflow, so it can run without rebuilding:

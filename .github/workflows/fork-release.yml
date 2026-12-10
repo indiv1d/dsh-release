@@ -61,6 +61,7 @@ jobs:
       - name: Check release scripts
         run: |
           node --check scripts/publish-forgejo.mjs
+          node --check scripts/publish-locally.mjs
           node --check scripts/mirror-external-deps.mjs
           node --check scripts/upload-forgejo-generic.mjs
           node --check scripts/delete-forgejo-packages.mjs
