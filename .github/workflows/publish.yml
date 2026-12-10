@@ -18,7 +18,7 @@ permissions:
 env:
   NODE_VERSION: '^24.22.3'
   FORGEJO_URL: ${{ vars.FORGEJO_URL || 'https://forgejo.indi.one' }}
-  FORGEJO_OWNER: ${{ vars.FORGEJO_OWNER || 'indi' }}
+  FORGEJO_OWNER: ${{ vars.FORGEJO_OWNER || 'deepseek-harness' }}
 
 jobs:
   publish:
@@ -146,7 +146,7 @@ jobs:
         run: |
           shopt -s nullglob
           node scripts/upload-forgejo-generic.mjs \
-            --base "$FORGEJO_URL/api/v1/packages/$FORGEJO_OWNER/generic" \
+            --base "$FORGEJO_URL/api/packages/$FORGEJO_OWNER/generic" \
             --package deepseek-harness \
             --version "${{ steps.meta.outputs.version }}" \
             release/*

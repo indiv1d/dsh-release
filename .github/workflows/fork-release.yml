@@ -35,7 +35,7 @@ env:
   # Experimental TypeScript compiler switch (docs/development.md#typescript-project-layout).
   DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
   FORGEJO_URL: ${{ vars.FORGEJO_URL || 'https://forgejo.indi.one' }}
-  FORGEJO_OWNER: ${{ vars.FORGEJO_OWNER || 'indi' }}
+  FORGEJO_OWNER: ${{ vars.FORGEJO_OWNER || 'deepseek-harness' }}
 
 jobs:
   meta:

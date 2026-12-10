@@ -2,7 +2,7 @@
 
 Manual release pipeline for the `indiv1d/deepseek-harness` fork. GitHub Actions
 builds unsigned Desktop installers and the npm tarball set, then publishes both
-to [Forgejo](https://forgejo.indi.one/indi/-/packages).
+to [Forgejo](https://forgejo.indi.one/deepseek-harness/-/packages).
 
 The pipeline lives here so the source fork can keep GitHub Actions disabled and
 never runs an upstream workflow.
@@ -13,7 +13,8 @@ never runs an upstream workflow.
 - Repository secret `FORGEJO_TOKEN`: a Forgejo access token with the
   `write:package` scope.
 - Optional repository variables: `FORGEJO_URL` (default
-  `https://forgejo.indi.one`) and `FORGEJO_OWNER` (default `indi`).
+  `https://forgejo.indi.one`) and `FORGEJO_OWNER` (default
+  `deepseek-harness`).
 - Optional repository secret `SOURCE_REPOSITORY_TOKEN`: a fine-grained GitHub
   token with read access to the source fork. Only needed when the source
   repository is private or the default `GITHUB_TOKEN` cannot read it.
@@ -73,7 +74,7 @@ npm:
 
 ```ini
 # .npmrc
-@deepseek-ai:registry=https://forgejo.indi.one/api/packages/indi/npm/
+@deepseek-ai:registry=https://forgejo.indi.one/api/packages/deepseek-harness/npm/
 ```
 
 ```sh
@@ -86,6 +87,6 @@ published without their native helper payload, so Computer Use reports the
 missing helper instead of running.
 
 Generic package files are downloadable from
-`https://forgejo.indi.one/indi/-/packages/generic/deepseek-harness/<version>`.
+`https://forgejo.indi.one/deepseek-harness/-/packages/generic/deepseek-harness/<version>`.
 Package visibility defaults to private on first publication; make it public if
 downloads should work without a Forgejo account.
