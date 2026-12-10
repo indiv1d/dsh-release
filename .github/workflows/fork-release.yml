@@ -58,7 +58,7 @@ jobs:
           node --check scripts/publish-forgejo.mjs
           node --check scripts/mirror-external-deps.mjs
           node --check scripts/upload-forgejo-generic.mjs
-          node --test tests/
+          node --test tests/*.test.mjs
       - name: Check out source manifest
         uses: actions/checkout@v7.0.1
         with:
