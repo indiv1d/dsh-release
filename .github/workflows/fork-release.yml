@@ -159,6 +159,8 @@ jobs:
         shell: pwsh
     env:
       DSH_DESKTOP_WINDOWS_PACK_CONCURRENCY: '2'
+      # Official client branding without release signing.
+      DSH_CLIENT_BUILD_PROFILE: official
     steps:
       - name: Check out source
         uses: actions/checkout@v7.0.1
@@ -229,6 +231,8 @@ jobs:
     timeout-minutes: 300
     env:
       DSH_DESKTOP_MACOS_PACK_CONCURRENCY: '2'
+      # Official client branding without release signing.
+      DSH_CLIENT_BUILD_PROFILE: official
     steps:
       - name: Confirm Apple Silicon runner
         run: test "$(uname -m)" = arm64

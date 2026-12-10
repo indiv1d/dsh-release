@@ -52,6 +52,10 @@ Publication is a separate reusable workflow, so it can run without rebuilding:
 
 - **Windows** (`windows-latest`, x64): `deepseek-harness-<version>-win-x64-unsigned.exe`.
 - **macOS** (`macos-latest`, Apple Silicon): `deepseek-harness-<version>-mac-arm64-unsigned.dmg`.
+
+Both Desktop installers use the official client profile
+(`DSH_CLIENT_BUILD_PROFILE=official`) with official branding while remaining
+unsigned.
 - **npm** (`ubuntu-24.04`): every tarball of the `dsh` and `vendor` release
   families plus the `@deepseek-ai/node-addon-system` entry, verified by
   `release:verify-packed-install` before upload.
