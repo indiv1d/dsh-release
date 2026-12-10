@@ -1,0 +1,370 @@
+name: Fork release
+
+# Manual-only release pipeline. It checks out the source fork, builds unsigned
+# Desktop installers plus the npm tarball set, then publishes both to Forgejo.
+# The fork itself keeps Actions disabled, so none of its upstream workflows run.
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Repository that contains the source fork
+        type: string
+        default: indiv1d/deepseek-harness
+        required: true
+      source_ref:
+        description: Branch or tag to build
+        type: string
+        default: fork
+        required: true
+      publish:
+        description: Publish to Forgejo after every build succeeds
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '^24.22.3'
+  DSH_TELEMETRY_DISABLED: '1'
+  # Experimental TypeScript compiler switch (docs/development.md#typescript-project-layout).
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
+  FORGEJO_URL: ${{ vars.FORGEJO_URL || 'https://forgejo.indi.one' }}
+  FORGEJO_OWNER: ${{ vars.FORGEJO_OWNER || 'indi' }}
+
+jobs:
+  meta:
+    name: Resolve source version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - name: Check out release scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Check release scripts
+        run: |
+          node --check scripts/publish-forgejo.mjs
+          node --check scripts/mirror-external-deps.mjs
+          node --check scripts/upload-forgejo-generic.mjs
+          node --test tests/
+      - name: Check out source manifest
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
+          token: ${{ secrets.SOURCE_REPOSITORY_TOKEN || github.token }}
+      - name: Read version and commit
+        id: version
+        run: |
+          node -e "const { version } = require('./source/package.json'); if (!version) throw new Error('package.json has no version'); process.stdout.write('version=' + version + '\n')" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git -C source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  npm:
+    name: Build npm tarballs
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          token: ${{ secrets.SOURCE_REPOSITORY_TOKEN || github.token }}
+      - uses: pnpm/action-setup@v5.0.0
+        with:
+          package_json_file: source/package.json
+          dest: ${{ runner.temp }}/setup-pnpm-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: source/pnpm-lock.yaml
+      - name: Install locked dependencies
+        working-directory: source
+        run: pnpm install --frozen-lockfile
+      - name: Build official artifacts
+        working-directory: source
+        run: pnpm run build:official --serial
+      - name: Pack dsh release tarballs
+        working-directory: source
+        run: pnpm run release:pack --family dsh --out dist/npm
+      - name: Pack vendor tarballs
+        working-directory: source
+        run: pnpm run release:pack --family vendor --out dist/npm-vendor
+      - name: Pack the Landlock entry
+        working-directory: source
+        run: |
+          pnpm --dir native/system run build:ts
+          pnpm --dir native/system/packages/entry pack --pack-destination "$PWD/dist/npm-native"
+      - name: Verify the packed install
+        working-directory: source
+        run: pnpm run release:verify-packed-install --family dsh --from dist/npm --from dist/npm-vendor --from dist/npm-native
+      - name: Retain npm tarballs
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: npm-tarballs
+          path: source/dist
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Build Windows installer
+    needs: meta
+    runs-on: windows-latest
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DSH_DESKTOP_WINDOWS_PACK_CONCURRENCY: '2'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          token: ${{ secrets.SOURCE_REPOSITORY_TOKEN || github.token }}
+      - uses: pnpm/action-setup@v5.0.0
+        with:
+          package_json_file: source/package.json
+          dest: ${{ runner.temp }}/setup-pnpm-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: source/pnpm-lock.yaml
+      - uses: actions/setup-dotnet@v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install locked dependencies
+        working-directory: source
+        run: pnpm install --frozen-lockfile
+      - name: Write unsigned packaging settings
+        # Unsigned Windows packaging still embeds the mandatory-update policy, so
+        # the public production origin is used; an unreachable policy endpoint is
+        # reported as unavailable and never blocks the application.
+        run: |
+          $path = Join-Path $env:GITHUB_WORKSPACE 'source/apps/desktop/.env.windows'
+          $lines = @(
+            'DSH_DESKTOP_APP_ID=com.deepseek.harness',
+            'DSH_DESKTOP_AUTO_UPDATE_ENV=production',
+            'DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=https://download.deepseek.com'
+          )
+          [IO.File]::WriteAllText($path, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+      - name: Build unsigned installer
+        working-directory: source
+        run: pnpm run package:desktop:win:x64:unsigned
+      - name: Stage installer
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
+          $files = @(Get-ChildItem 'source/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/*.exe')
+          if ($files.Count -ne 1) { throw "Expected exactly one EXE, found $($files.Count)" }
+          Copy-Item -LiteralPath $files[0].FullName -Destination dist-artifacts
+      - name: Retain installer
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: windows-installer
+          path: dist-artifacts/*.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain packaging diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: windows-package-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          path: source/apps/desktop/.desktop-build/packaging-runs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  macos:
+    name: Build macOS installer
+    needs: meta
+    runs-on: macos-latest
+    timeout-minutes: 300
+    env:
+      DSH_DESKTOP_MACOS_PACK_CONCURRENCY: '2'
+    steps:
+      - name: Confirm Apple Silicon runner
+        run: test "$(uname -m)" = arm64
+      - name: Free disk space
+        run: |
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          rm -rf ~/Library/Developer/Xcode/DerivedData/* || true
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          token: ${{ secrets.SOURCE_REPOSITORY_TOKEN || github.token }}
+      - uses: pnpm/action-setup@v5.0.0
+        with:
+          package_json_file: source/package.json
+          dest: ${{ runner.temp }}/setup-pnpm-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: source/pnpm-lock.yaml
+      - name: Install locked dependencies
+        working-directory: source
+        run: pnpm install --frozen-lockfile
+      - name: Build unsigned installer
+        working-directory: source
+        run: pnpm run package:desktop:mac:arm64:unsigned
+      - name: Stage installer
+        run: |
+          shopt -s nullglob
+          mkdir -p dist-artifacts
+          files=(source/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/*.dmg)
+          test "${#files[@]}" -eq 1
+          cp "${files[0]}" dist-artifacts/
+      - name: Retain installer
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: macos-installer
+          path: dist-artifacts/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain packaging diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: macos-package-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          path: source/apps/desktop/.desktop-build/packaging-runs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  publish:
+    name: Publish to Forgejo
+    needs: [meta, npm, windows, macos]
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out release scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Download npm tarballs
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: npm-tarballs
+          path: dist
+      - name: Download Windows installer
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: windows-installer
+          path: artifacts/windows
+      - name: Download macOS installer
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: macos-installer
+          path: artifacts/macos
+      - name: Mirror external scope dependencies
+        # The whole @deepseek-ai scope resolves from Forgejo, so packages the fork
+        # does not build (libreoffice-kit and its platform binaries, prebuilt
+        # node-addon-system packages) must be mirrored from the public registry.
+        run: |
+          node scripts/mirror-external-deps.mjs \
+            --out dist/npm-external \
+            --dir dist/npm-native \
+            --dir dist/npm-vendor \
+            --dir dist/npm
+      - name: Configure registry credentials
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          test -n "$FORGEJO_TOKEN" || { echo '::error::Add the FORGEJO_TOKEN secret to this repository.'; exit 1; }
+          host="${FORGEJO_URL#https://}"
+          registry="$FORGEJO_URL/api/packages/$FORGEJO_OWNER/npm/"
+          umask 077
+          {
+            printf '@deepseek-ai:registry=%s\n' "$registry"
+            printf '//%s/api/packages/%s/npm/:_authToken=%s\n' "$host" "$FORGEJO_OWNER" "$FORGEJO_TOKEN"
+          } > "$RUNNER_TEMP/npmrc"
+          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/npmrc" >> "$GITHUB_ENV"
+      - name: Publish npm tarballs
+        run: |
+          node scripts/publish-forgejo.mjs \
+            --registry "$FORGEJO_URL/api/packages/$FORGEJO_OWNER/npm/" \
+            --dir dist/npm-external \
+            --dir dist/npm-native \
+            --dir dist/npm-vendor \
+            --dir dist/npm
+      - name: Verify the published install
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          rm -rf smoke
+          mkdir -p smoke
+          cd smoke
+          printf '{"name":"dsh-released-install","private":true}\n' > package.json
+          npm install --no-audit --no-fund "@deepseek-ai/dsh@${VERSION}"
+          test "$(./node_modules/.bin/dsh --version)" = "$VERSION"
+      - name: Prepare release files
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          mkdir -p release
+          cp artifacts/windows/*.exe release/
+          cp artifacts/macos/*.dmg release/
+          tar -czf "release/npm-tarballs-${VERSION}.tar.gz" -C dist npm npm-vendor npm-native
+          cat > release/BUILD.txt <<EOF
+          version: ${VERSION}
+          commit: ${{ needs.meta.outputs.commit }}
+          source: ${{ inputs.source_repository }}@${{ inputs.source_ref }}
+          workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          built at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          EOF
+          (cd release && sha256sum *.exe *.dmg *.tar.gz BUILD.txt > SHA256SUMS)
+      - name: Upload generic package files
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          shopt -s nullglob
+          node scripts/upload-forgejo-generic.mjs \
+            --base "$FORGEJO_URL/api/v1/packages/$FORGEJO_OWNER/generic" \
+            --package deepseek-harness \
+            --version "${{ needs.meta.outputs.version }}" \
+            release/*
+      - name: Summarize publication
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          {
+            printf '## Published `%s`\n\n' "$VERSION"
+            printf -- '- npm: `%s/api/packages/%s/npm/` (scope `@deepseek-ai`)\n' "$FORGEJO_URL" "$FORGEJO_OWNER"
+            printf -- '- installers: `%s/%s/-/packages/generic/deepseek-harness/%s`\n' "$FORGEJO_URL" "$FORGEJO_OWNER" "$VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"

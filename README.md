@@ -1,0 +1,79 @@
+# dsh-release
+
+Manual release pipeline for the `indiv1d/deepseek-harness` fork. GitHub Actions
+builds unsigned Desktop installers and the npm tarball set, then publishes both
+to [Forgejo](https://forgejo.indi.one/indi/-/packages).
+
+The pipeline lives here so the source fork can keep GitHub Actions disabled and
+never runs an upstream workflow.
+
+## Prerequisites
+
+- Actions in `indiv1d/deepseek-harness` stay disabled.
+- Repository secret `FORGEJO_TOKEN`: a Forgejo access token with the
+  `write:package` scope.
+- Optional repository variables: `FORGEJO_URL` (default
+  `https://forgejo.indi.one`) and `FORGEJO_OWNER` (default `indi`).
+- Optional repository secret `SOURCE_REPOSITORY_TOKEN`: a fine-grained GitHub
+  token with read access to the source fork. Only needed when the source
+  repository is private or the default `GITHUB_TOKEN` cannot read it.
+
+## Running it
+
+Actions -> **Fork release** -> **Run workflow**.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `source_repository` | `indiv1d/deepseek-harness` | Repository to build |
+| `source_ref` | `fork` | Branch or tag to build |
+| `publish` | `true` | Publish to Forgejo after every build succeeds; `false` only retains Actions artifacts |
+
+The version is read from the source `package.json`; the workflow never rewrites
+it. Forgejo keeps npm versions immutable in practice: publishing changed content
+under a version that already exists fails the run, so bump the source version
+(for example `pnpm run release:dsh 0.2.3-alpha.4-fork.1`) before a new publish.
+
+## What it produces
+
+- **Windows** (`windows-latest`, x64): `deepseek-harness-<version>-win-x64-unsigned.exe`.
+- **macOS** (`macos-latest`, Apple Silicon): `deepseek-harness-<version>-mac-arm64-unsigned.dmg`.
+- **npm** (`ubuntu-24.04`): every tarball of the `dsh` and `vendor` release
+  families plus the `@deepseek-ai/node-addon-system` entry, verified by
+  `release:verify-packed-install` before upload.
+
+The publish job uploads:
+
+- npm packages under the `@deepseek-ai` scope to
+  `<FORGEJO_URL>/api/packages/<FORGEJO_OWNER>/npm/`;
+- a generic package `deepseek-harness@<version>` containing both installers,
+  `SHA256SUMS`, `BUILD.txt`, and `npm-tarballs-<version>.tar.gz`.
+
+Because installers point the whole `@deepseek-ai` scope at Forgejo, the job also
+mirrors packages the fork does not build, such as
+`@deepseek-ai/libreoffice-kit` and its per-platform binaries plus the published
+`@deepseek-ai/node-addon-system` platform packages, from the public npm
+registry. A published install is then exercised against Forgejo before the
+generic package is uploaded.
+
+## Installing
+
+npm:
+
+```ini
+# .npmrc
+@deepseek-ai:registry=https://forgejo.indi.one/api/packages/indi/npm/
+```
+
+```sh
+npm install -g @deepseek-ai/dsh@<version>
+```
+
+The Desktop installers are unsigned: Windows SmartScreen and macOS Gatekeeper
+may warn, and automatic updates are not configured. Computer Use packages are
+published without their native helper payload, so Computer Use reports the
+missing helper instead of running.
+
+Generic package files are downloadable from
+`https://forgejo.indi.one/indi/-/packages/generic/deepseek-harness/<version>`.
+Package visibility defaults to private on first publication; make it public if
+downloads should work without a Forgejo account.
