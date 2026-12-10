@@ -31,9 +31,18 @@ Actions -> **Fork release** -> **Run workflow**.
 | `verify_install` | `true` | Install the published version from Forgejo in a clean directory and run `dsh --version` |
 
 The version is read from the source `package.json`; the workflow never rewrites
-it. Forgejo keeps npm versions immutable in practice: publishing changed content
-under a version that already exists fails the run, so bump the source version
-(for example `pnpm run release:dsh 0.2.3-alpha.4-fork.1`) before a new publish.
+it. Forgejo keeps npm versions immutable in practice, so publishing changed
+content under an existing version fails the run. Either bump the source version
+(for example `pnpm run release:dsh 0.2.3-alpha.4-fork.1`) or unpublish the
+existing version first:
+
+```sh
+# dry run, then delete every @deepseek-ai package at this version
+node scripts/delete-forgejo-packages.mjs --type npm --name '@deepseek-ai/*' --version 0.2.3-alpha.4
+node scripts/delete-forgejo-packages.mjs --type npm --name '@deepseek-ai/*' --version 0.2.3-alpha.4 --yes
+# the generic installer package, when that version was already uploaded
+node scripts/delete-forgejo-packages.mjs --type generic --name deepseek-harness --version 0.2.3-alpha.4 --yes
+```
 
 ## Publishing an existing build
 
