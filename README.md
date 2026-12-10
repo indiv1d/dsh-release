@@ -33,6 +33,18 @@ it. Forgejo keeps npm versions immutable in practice: publishing changed content
 under a version that already exists fails the run, so bump the source version
 (for example `pnpm run release:dsh 0.2.3-alpha.4-fork.1`) before a new publish.
 
+## Publishing an existing build
+
+Publication is a separate reusable workflow, so it can run without rebuilding:
+
+- A build started with `publish=false` keeps its artifacts; dispatch
+  **Publish existing build** with that run's ID. Artifacts are retained for 14
+  days.
+- When the Publish job of a normal run fails, use **Re-run failed jobs** on that
+  run. Publication skips packages already carrying identical bytes, so a retry
+  is safe.
+- `publish.yml` can also be called from another workflow with a `run_id` input.
+
 ## What it produces
 
 - **Windows** (`windows-latest`, x64): `deepseek-harness-<version>-win-x64-unsigned.exe`.

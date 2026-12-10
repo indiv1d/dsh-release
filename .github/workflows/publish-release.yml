@@ -1,0 +1,23 @@
+name: Publish existing build
+
+# Publish the artifacts of an existing Fork release run without rebuilding.
+# Re-running a failed Publish job in that run does the same thing; this entry
+# point is for builds started with `publish=false`.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run ID of a Fork release build whose artifacts should be published
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    uses: ./.github/workflows/publish.yml
+    with:
+      run_id: ${{ inputs.run_id }}
+    secrets: inherit

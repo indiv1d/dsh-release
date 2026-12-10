@@ -1,0 +1,145 @@
+name: Publish release artifacts
+
+# Reusable publication step. It reads the artifacts of an existing build run so
+# a failed publication, or a build deliberately started with `publish=false`,
+# can be published without rebuilding.
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: Build run whose artifacts are published
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  NODE_VERSION: '^24.22.3'
+  FORGEJO_URL: ${{ vars.FORGEJO_URL || 'https://forgejo.indi.one' }}
+  FORGEJO_OWNER: ${{ vars.FORGEJO_OWNER || 'indi' }}
+
+jobs:
+  publish:
+    name: Publish to Forgejo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out release scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Download release metadata
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: release-meta
+          path: meta
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Read release metadata
+        id: meta
+        run: |
+          node -e "const m = require('./meta/meta.json'); for (const key of ['version', 'commit', 'source']) { if (typeof m[key] !== 'string' || m[key] === '') throw new Error('release metadata lacks ' + key); process.stdout.write(key + '=' + m[key] + '\n') }" >> "$GITHUB_OUTPUT"
+      - name: Download npm tarballs
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: npm-tarballs
+          path: dist
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Download Windows installer
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: windows-installer
+          path: artifacts/windows
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Download macOS installer
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: macos-installer
+          path: artifacts/macos
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Mirror external scope dependencies
+        # The whole @deepseek-ai scope resolves from Forgejo, so packages the fork
+        # does not build (libreoffice-kit and its platform binaries, prebuilt
+        # node-addon-system packages) must be mirrored from the public registry.
+        run: |
+          node scripts/mirror-external-deps.mjs \
+            --out dist/npm-external \
+            --dir dist/npm-native \
+            --dir dist/npm-vendor \
+            --dir dist/npm
+      - name: Configure registry credentials
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          test -n "$FORGEJO_TOKEN" || { echo '::error::Add the FORGEJO_TOKEN secret to this repository.'; exit 1; }
+          host="${FORGEJO_URL#https://}"
+          registry="$FORGEJO_URL/api/packages/$FORGEJO_OWNER/npm/"
+          umask 077
+          {
+            printf '@deepseek-ai:registry=%s\n' "$registry"
+            printf '//%s/api/packages/%s/npm/:_authToken=%s\n' "$host" "$FORGEJO_OWNER" "$FORGEJO_TOKEN"
+          } > "$RUNNER_TEMP/npmrc"
+          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/npmrc" >> "$GITHUB_ENV"
+      - name: Publish npm tarballs
+        run: |
+          node scripts/publish-forgejo.mjs \
+            --registry "$FORGEJO_URL/api/packages/$FORGEJO_OWNER/npm/" \
+            --dir dist/npm-external \
+            --dir dist/npm-native \
+            --dir dist/npm-vendor \
+            --dir dist/npm
+      - name: Verify the published install
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          rm -rf smoke
+          mkdir -p smoke
+          cd smoke
+          printf '{"name":"dsh-released-install","private":true}\n' > package.json
+          npm install --no-audit --no-fund "@deepseek-ai/dsh@${VERSION}"
+          test "$(./node_modules/.bin/dsh --version)" = "$VERSION"
+      - name: Prepare release files
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p release
+          cp artifacts/windows/*.exe release/
+          cp artifacts/macos/*.dmg release/
+          tar -czf "release/npm-tarballs-${VERSION}.tar.gz" -C dist npm npm-vendor npm-native
+          cat > release/BUILD.txt <<EOF
+          version: ${VERSION}
+          commit: ${{ steps.meta.outputs.commit }}
+          source: ${{ steps.meta.outputs.source }}
+          build run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${{ inputs.run_id }}
+          published by run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          built at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          EOF
+          (cd release && sha256sum *.exe *.dmg *.tar.gz BUILD.txt > SHA256SUMS)
+      - name: Upload generic package files
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          shopt -s nullglob
+          node scripts/upload-forgejo-generic.mjs \
+            --base "$FORGEJO_URL/api/v1/packages/$FORGEJO_OWNER/generic" \
+            --package deepseek-harness \
+            --version "${{ steps.meta.outputs.version }}" \
+            release/*
+      - name: Summarize publication
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          {
+            printf '## Published `%s`\n\n' "$VERSION"
+            printf -- '- npm: `%s/api/packages/%s/npm/` (scope `@deepseek-ai`)\n' "$FORGEJO_URL" "$FORGEJO_OWNER"
+            printf -- '- installers: `%s/%s/-/packages/generic/deepseek-harness/%s`\n' "$FORGEJO_URL" "$FORGEJO_OWNER" "$VERSION"
+            printf -- '- build run: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "${{ inputs.run_id }}"
+          } >> "$GITHUB_STEP_SUMMARY"
