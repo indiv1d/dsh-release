@@ -34,16 +34,33 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Download release metadata
+        id: metadata
+        continue-on-error: true
         uses: actions/download-artifact@v8.0.1
         with:
           name: release-meta
           path: meta
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
-      - name: Read release metadata
+      - name: Resolve release metadata
         id: meta
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
         run: |
-          node -e "const m = require('./meta/meta.json'); for (const key of ['version', 'commit', 'source']) { if (typeof m[key] !== 'string' || m[key] === '') throw new Error('release metadata lacks ' + key); process.stdout.write(key + '=' + m[key] + '\n') }" >> "$GITHUB_OUTPUT"
+          if [ -f meta/meta.json ]; then
+            node -e "const m = require('./meta/meta.json'); for (const key of ['version', 'commit', 'source']) { if (typeof m[key] !== 'string' || m[key] === '') throw new Error('release metadata lacks ' + key); process.stdout.write(key + '=' + m[key] + '\n') }" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Builds older than the release-meta artifact carry no metadata file.
+          # Recover the version from the packed tarballs and identify the build run.
+          tarball=$(find dist/npm -maxdepth 1 -name '*.tgz' -print -quit)
+          test -n "$tarball"
+          version=$(tar -xOf "$tarball" package/package.json | node -e "let s = ''; process.stdin.on('data', chunk => { s += chunk }).on('end', () => process.stdout.write(JSON.parse(s).version))")
+          test -n "$version"
+          run=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
+          commit=$(printf '%s' "$run" | node -e "let s = ''; process.stdin.on('data', chunk => { s += chunk }).on('end', () => process.stdout.write(JSON.parse(s).head_sha))")
+          printf 'version=%s\ncommit=%s\nsource=build run %s\n' "$version" "$commit" "$RUN_ID" >> "$GITHUB_OUTPUT"
       - name: Download npm tarballs
         uses: actions/download-artifact@v8.0.1
         with:
