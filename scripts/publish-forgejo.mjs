@@ -25,8 +25,22 @@ const TRANSIENT_CODES = ['E409', 'E429', 'E500', 'E502', 'E503', 'E504', 'ETIMED
 /** How many times one tarball's publish is attempted before the run fails. */
 const PUBLISH_ATTEMPTS = 4
 
-/** Shortest gap between two publishes, and the first retry backoff. */
-const PUBLISH_SPACING_MS = 2_000
+/** Shortest retry backoff after a registry write that did not settle. */
+const RETRY_BASE_MS = 2_000
+
+/** Parallel npm operations when no explicit limit is selected. */
+const DEFAULT_CONCURRENCY = 4
+
+/**
+ * Validate the worker count.
+ * @param {string | undefined} value - raw `--concurrency` value.
+ * @returns {number} the worker count.
+ */
+export function parseConcurrency(value) {
+  if (value === undefined) return DEFAULT_CONCURRENCY
+  if (!/^[1-8]$/u.test(value)) throw new Error('--concurrency must be an integer from 1 to 8')
+  return Number(value)
+}
 
 /**
  * Run one command and keep its output for diagnostics.
@@ -133,7 +147,7 @@ async function publishTarball(tarball, name, version, registry, tag) {
     }
     const transient = TRANSIENT_CODES.some(code => output.includes(`code ${code}`))
     if (tries === PUBLISH_ATTEMPTS || !transient) throw new Error(`npm publish ${name}@${version} failed:\n${output}`)
-    const backoff = PUBLISH_SPACING_MS * 2 ** (tries - 1)
+    const backoff = RETRY_BASE_MS * 2 ** (tries - 1)
     console.log(`publish: ${name}@${version} hit a transient registry failure (attempt ${tries}), retrying in ${backoff}ms`)
     await sleep(backoff)
   }
@@ -162,33 +176,51 @@ async function main() {
       registry: { type: 'string' },
       dir: { type: 'string', multiple: true },
       tag: { type: 'string' },
+      concurrency: { type: 'string' },
     },
     allowPositionals: false,
   })
   if (values.registry === undefined || values.dir === undefined || values.dir.length === 0) {
-    throw new Error('usage: publish-forgejo.mjs --registry <url> --dir <packed directory> [--dir ...] [--tag <tag>]')
+    throw new Error('usage: publish-forgejo.mjs --registry <url> --dir <packed directory> [--dir ...] [--tag <tag>] [--concurrency 1-8]')
   }
+  const concurrency = parseConcurrency(values.concurrency)
+  const tarballs = values.dir.flatMap(directory => listTarballs(resolve(directory)))
+  const total = tarballs.length
+  let next = 0
   let published = 0
   let skipped = 0
-  for (const directory of values.dir) {
-    for (const tarball of listTarballs(resolve(directory))) {
-      const { name, version } = packedIdentity(tarball)
-      const local = integrityOf(tarball)
-      const remote = registryIntegrity(name, version, values.registry)
-      if (remote !== undefined) {
-        if (remote !== local) {
-          throw new Error(`${name}@${version} is already published with different content\n  registry: ${remote}\n  packed:   ${local}`)
+  let failure
+  const worker = async () => {
+    for (;;) {
+      if (failure !== undefined) return
+      const index = next
+      next += 1
+      if (index >= total) return
+      const tarball = tarballs[index]
+      const progress = `[${String(index + 1)}/${String(total)}]`
+      try {
+        const { name, version } = packedIdentity(tarball)
+        const local = integrityOf(tarball)
+        const remote = registryIntegrity(name, version, values.registry)
+        if (remote !== undefined) {
+          if (remote !== local) {
+            throw new Error(`${name}@${version} is already published with different content\n  registry: ${remote}\n  packed:   ${local}`)
+          }
+          console.log(`publish: ${progress} ${name}@${version} already published, skipping`)
+          skipped += 1
+          continue
         }
-        console.log(`publish: ${name}@${version} already published, skipping`)
-        skipped += 1
-        continue
+        await publishTarball(tarball, name, version, values.registry, values.tag)
+        console.log(`publish: ${progress} ${name}@${version} published`)
+        published += 1
+      } catch (error) {
+        failure ??= error
+        return
       }
-      if (published > 0) await sleep(PUBLISH_SPACING_MS)
-      await publishTarball(tarball, name, version, values.registry, values.tag)
-      console.log(`publish: ${name}@${version} published`)
-      published += 1
     }
   }
+  await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => worker()))
+  if (failure !== undefined) throw failure
   console.log(`publish: ${published} published, ${skipped} already present`)
 }
 

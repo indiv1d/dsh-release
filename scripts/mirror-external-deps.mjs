@@ -5,9 +5,10 @@
  * Users point the whole `@deepseek-ai` scope at the Forgejo registry, so every
  * package that scope resolves must exist there — including packages the fork
  * does not build, such as `@deepseek-ai/libreoffice-kit` and its per-platform
- * binaries. This script walks the packed manifests, downloads the referenced
- * packages from the public npm registry, follows their own `@deepseek-ai`
- * dependencies, and stages the tarballs for publication.
+ * binaries. This script walks the packed manifests, resolves the referenced
+ * packages against the public npm registry, and stages their tarballs for
+ * publication. With `--target-registry`, a version the target already carries
+ * is skipped without downloading it again.
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -70,17 +71,87 @@ function pack(name, range, output, registry) {
   return join(output, filename)
 }
 
+/**
+ * Compare two semantic versions well enough to pick the highest stable match.
+ * @param {string} left - one version.
+ * @param {string} right - the other version.
+ * @returns {number} negative, zero, or positive in version order.
+ */
+export function compareVersions(left, right) {
+  const parse = (version) => {
+    const [release, ...rest] = version.split('-')
+    return { numbers: release.split('.').map(Number), prerelease: rest.length === 0 ? undefined : rest.join('-') }
+  }
+  const a = parse(left)
+  const b = parse(right)
+  for (let index = 0; index < 3; index += 1) {
+    const difference = (a.numbers[index] ?? 0) - (b.numbers[index] ?? 0)
+    if (difference !== 0) return difference
+  }
+  if (a.prerelease === b.prerelease) return 0
+  if (a.prerelease === undefined) return 1
+  if (b.prerelease === undefined) return -1
+  return a.prerelease < b.prerelease ? -1 : 1
+}
+
+/**
+ * Resolve a manifest range against the public registry without downloading it.
+ * @param {string} name - package name.
+ * @param {string} range - version range from the referencing manifest.
+ * @param {string} registry - public registry to read.
+ * @returns {string | undefined} the highest matching version, or undefined when absent.
+ */
+function sourceVersion(name, range, registry) {
+  const result = spawnSync('npm', ['view', `${name}@${range}`, 'version', '--json', '--registry', registry], {
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+    env: { ...process.env, NPM_CONFIG_USERCONFIG: '/dev/null', NPM_CONFIG_REGISTRY: registry },
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    const detail = `${result.stdout}${result.stderr}`
+    if (/E404|404 Not Found|404 page not found/u.test(detail)) return undefined
+    throw new Error(`npm view ${name}@${range} failed:\n${detail}`)
+  }
+  const parsed = JSON.parse(result.stdout)
+  if (typeof parsed === 'string') return parsed
+  if (Array.isArray(parsed) && parsed.length > 0) return [...parsed].sort(compareVersions).at(-1)
+  return undefined
+}
+
+/**
+ * Whether the target registry already carries one version.
+ * @param {string} name - package name.
+ * @param {string} version - exact version.
+ * @param {string} registry - target registry URL; credentials come from npm config.
+ * @returns {boolean} true when the version exists.
+ */
+function targetHasVersion(name, version, registry) {
+  const result = spawnSync('npm', ['view', `${name}@${version}`, 'dist.integrity', '--json', '--registry', registry], {
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  if (result.error) throw result.error
+  const output = `${result.stdout}${result.stderr}`
+  if (result.status !== 0) {
+    if (/E404|404 Not Found|404 page not found/u.test(output)) return false
+    throw new Error(`npm view ${name}@${version} on the target registry failed:\n${output}`)
+  }
+  return true
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
       out: { type: 'string', default: 'dist/npm-external' },
       dir: { type: 'string', multiple: true },
       registry: { type: 'string', default: 'https://registry.npmjs.org' },
+      'target-registry': { type: 'string' },
     },
     allowPositionals: false,
   })
   if (values.dir === undefined || values.dir.length === 0) {
-    throw new Error('usage: mirror-external-deps.mjs --out <directory> --dir <packed directory> [--dir ...]')
+    throw new Error('usage: mirror-external-deps.mjs --out <directory> --dir <packed directory> [--dir ...] [--target-registry <url>]')
   }
   const output = resolve(values.out)
   mkdirSync(output, { recursive: true })
@@ -98,6 +169,19 @@ async function main() {
   while (queue.length > 0) {
     const { name, range } = queue.shift()
     if (known.has(name)) continue
+    if (values['target-registry'] !== undefined) {
+      const version = sourceVersion(name, range, values.registry)
+      if (version === undefined) {
+        console.warn(`mirror: ${name}@${range} is not on the public registry; relying on an optional dependency`)
+        known.add(name)
+        continue
+      }
+      if (targetHasVersion(name, version, values['target-registry'])) {
+        console.log(`mirror: ${name}@${version} already present in the target registry, skipping download`)
+        known.add(name)
+        continue
+      }
+    }
     const tarball = pack(name, range, output, values.registry)
     if (tarball === undefined) {
       console.warn(`mirror: ${name}@${range} is not on the public registry; relying on an optional dependency`)

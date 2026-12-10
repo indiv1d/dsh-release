@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { distTagFor, integrityOf, listTarballs, packedIdentity, packedManifest } from '../scripts/publish-forgejo.mjs'
-import { externalReferences } from '../scripts/mirror-external-deps.mjs'
+import { distTagFor, integrityOf, listTarballs, packedIdentity, packedManifest, parseConcurrency } from '../scripts/publish-forgejo.mjs'
+import { compareVersions, externalReferences } from '../scripts/mirror-external-deps.mjs'
 
 /**
  * Create a throwaway packed tarball.
@@ -20,6 +20,21 @@ function fixture(manifest) {
   execFileSync('tar', ['-czf', tarball, '-C', root, 'package'])
   return { root, tarball }
 }
+
+test('parseConcurrency bounds the worker count', () => {
+  assert.equal(parseConcurrency(undefined), 4)
+  assert.equal(parseConcurrency('1'), 1)
+  assert.equal(parseConcurrency('8'), 8)
+  assert.throws(() => parseConcurrency('0'), /1 to 8/u)
+  assert.throws(() => parseConcurrency('9'), /1 to 8/u)
+})
+
+test('compareVersions orders stable and prerelease versions', () => {
+  assert.ok(compareVersions('1.2.4', '1.2.3') > 0)
+  assert.ok(compareVersions('1.2.3-alpha.1', '1.2.3') < 0)
+  assert.ok(compareVersions('1.2.3-alpha.2', '1.2.3-alpha.1') > 0)
+  assert.equal(compareVersions('1.2.3', '1.2.3'), 0)
+})
 
 test('distTagFor follows the release channel of a prerelease', () => {
   assert.equal(distTagFor('1.2.3'), undefined)

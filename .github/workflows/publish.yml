@@ -82,16 +82,6 @@ jobs:
           run=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
           commit=$(printf '%s' "$run" | node -e "let s = ''; process.stdin.on('data', chunk => { s += chunk }).on('end', () => process.stdout.write(JSON.parse(s).head_sha))")
           printf 'version=%s\ncommit=%s\nsource=build run %s\n' "$version" "$commit" "$RUN_ID" >> "$GITHUB_OUTPUT"
-      - name: Mirror external scope dependencies
-        # The whole @deepseek-ai scope resolves from Forgejo, so packages the fork
-        # does not build (libreoffice-kit and its platform binaries, prebuilt
-        # node-addon-system packages) must be mirrored from the public registry.
-        run: |
-          node scripts/mirror-external-deps.mjs \
-            --out dist/npm-external \
-            --dir dist/npm-native \
-            --dir dist/npm-vendor \
-            --dir dist/npm
       - name: Configure registry credentials
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
@@ -105,10 +95,23 @@ jobs:
             printf '//%s/api/packages/%s/npm/:_authToken=%s\n' "$host" "$FORGEJO_OWNER" "$FORGEJO_TOKEN"
           } > "$RUNNER_TEMP/npmrc"
           echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/npmrc" >> "$GITHUB_ENV"
+      - name: Mirror external scope dependencies
+        # The whole @deepseek-ai scope resolves from Forgejo, so packages the fork
+        # does not build (libreoffice-kit and its platform binaries, prebuilt
+        # node-addon-system packages) must be mirrored from the public registry.
+        # A version already present in Forgejo is skipped without downloading it.
+        run: |
+          node scripts/mirror-external-deps.mjs \
+            --out dist/npm-external \
+            --target-registry "$FORGEJO_URL/api/packages/$FORGEJO_OWNER/npm/" \
+            --dir dist/npm-native \
+            --dir dist/npm-vendor \
+            --dir dist/npm
       - name: Publish npm tarballs
         run: |
           node scripts/publish-forgejo.mjs \
             --registry "$FORGEJO_URL/api/packages/$FORGEJO_OWNER/npm/" \
+            --concurrency 4 \
             --dir dist/npm-external \
             --dir dist/npm-native \
             --dir dist/npm-vendor \
