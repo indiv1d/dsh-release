@@ -65,6 +65,11 @@ Publication is a separate reusable workflow, so it can run without rebuilding:
 Both Desktop installers use the official client profile
 (`DSH_CLIENT_BUILD_PROFILE=official`) with official branding while remaining
 unsigned.
+
+The Windows and macOS jobs also produce `latest.yml`/`latest-mac.yml`, the
+macOS ZIP, and Windows blockmaps. They are uploaded with the installers to the
+same generic package, which the Desktop app queries for the newest published
+version; no DeepSeek update or policy endpoint is contacted.
 - **npm** (`ubuntu-24.04`): every tarball of the `dsh` and `vendor` release
   families plus the `@deepseek-ai/node-addon-system` entry, verified by
   `release:verify-packed-install` before upload.

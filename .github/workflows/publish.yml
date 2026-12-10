@@ -137,8 +137,8 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           mkdir -p release
-          cp artifacts/windows/*.exe release/
-          cp artifacts/macos/*.dmg release/
+          cp artifacts/windows/* release/
+          cp artifacts/macos/* release/
           tar -czf "release/npm-tarballs-${VERSION}.tar.gz" -C dist npm npm-vendor npm-native
           cat > release/BUILD.txt <<EOF
           version: ${VERSION}
@@ -148,7 +148,7 @@ jobs:
           published by run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
           built at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
           EOF
-          (cd release && sha256sum *.exe *.dmg *.tar.gz BUILD.txt > SHA256SUMS)
+          (cd release && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS)
       - name: Upload generic package files
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}

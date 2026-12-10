@@ -188,31 +188,28 @@ jobs:
         working-directory: source
         run: pnpm install --frozen-lockfile
       - name: Write unsigned packaging settings
-        # Unsigned Windows packaging still embeds the mandatory-update policy, so
-        # the public production origin is used; an unreachable policy endpoint is
-        # reported as unavailable and never blocks the application.
+        # Unsigned builds ship no DeepSeek policy; the fork feed is the only update source.
         run: |
           $path = Join-Path $env:GITHUB_WORKSPACE 'source/apps/desktop/.env.windows'
-          $lines = @(
-            'DSH_DESKTOP_APP_ID=com.deepseek.harness',
-            'DSH_DESKTOP_AUTO_UPDATE_ENV=production',
-            'DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=https://download.deepseek.com'
-          )
+          $lines = @('DSH_DESKTOP_APP_ID=com.deepseek.harness')
           [IO.File]::WriteAllText($path, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
       - name: Build unsigned installer
         working-directory: source
         run: pnpm run package:desktop:win:x64:unsigned
-      - name: Stage installer
+      - name: Stage installer and update feed
         run: |
+          $source = 'source/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts'
           New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
-          $files = @(Get-ChildItem 'source/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/*.exe')
-          if ($files.Count -ne 1) { throw "Expected exactly one EXE, found $($files.Count)" }
-          Copy-Item -LiteralPath $files[0].FullName -Destination dist-artifacts
-      - name: Retain installer
+          $executables = @(Get-ChildItem "$source/*.exe")
+          if ($executables.Count -ne 1) { throw "Expected exactly one EXE, found $($executables.Count)" }
+          if (-not (Test-Path "$source/latest.yml")) { throw 'latest.yml is missing from the unsigned artifacts' }
+          @($executables) + @(Get-ChildItem "$source/*.blockmap") + @(Get-Item "$source/latest.yml") |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination dist-artifacts }
+      - name: Retain installer and feed
         uses: actions/upload-artifact@v7.0.1
         with:
           name: windows-installer
-          path: dist-artifacts/*.exe
+          path: dist-artifacts/*
           if-no-files-found: error
           retention-days: 14
       - name: Retain packaging diagnostics
@@ -265,18 +262,24 @@ jobs:
       - name: Build unsigned installer
         working-directory: source
         run: pnpm run package:desktop:mac:arm64:unsigned
-      - name: Stage installer
+      - name: Stage installer and update feed
         run: |
           shopt -s nullglob
+          source='source/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts'
           mkdir -p dist-artifacts
-          files=(source/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/*.dmg)
-          test "${#files[@]}" -eq 1
-          cp "${files[0]}" dist-artifacts/
-      - name: Retain installer
+          images=("$source"/*.dmg)
+          archives=("$source"/*.zip)
+          maps=("$source"/*.blockmap)
+          test "${#images[@]}" -eq 1
+          test "${#archives[@]}" -eq 1
+          test -f "$source/latest-mac.yml"
+          cp "${images[0]}" "${archives[0]}" "$source/latest-mac.yml" dist-artifacts/
+          if [ "${#maps[@]}" -gt 0 ]; then cp "${maps[@]}" dist-artifacts/; fi
+      - name: Retain installer and feed
         uses: actions/upload-artifact@v7.0.1
         with:
           name: macos-installer
-          path: dist-artifacts/*.dmg
+          path: dist-artifacts/*
           if-no-files-found: error
           retention-days: 14
       - name: Retain packaging diagnostics
