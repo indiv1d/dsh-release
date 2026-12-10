@@ -28,6 +28,7 @@ Actions -> **Fork release** -> **Run workflow**.
 | `source_repository` | `indiv1d/deepseek-harness` | Repository to build |
 | `source_ref` | `fork` | Branch or tag to build |
 | `publish` | `true` | Publish to Forgejo after every build succeeds; `false` only retains Actions artifacts |
+| `verify_install` | `true` | Install the published version from Forgejo in a clean directory and run `dsh --version` |
 
 The version is read from the source `package.json`; the workflow never rewrites
 it. Forgejo keeps npm versions immutable in practice: publishing changed content
@@ -40,7 +41,8 @@ Publication is a separate reusable workflow, so it can run without rebuilding:
 
 - A build started with `publish=false` keeps its artifacts; dispatch
   **Publish existing build** with that run's ID. Artifacts are retained for 14
-  days.
+  days. Uncheck `verify_install` to skip the clean install check, which is the
+  slowest step after publication.
 - When the Publish job of a normal run fails, use **Re-run failed jobs** on that
   run. Publication skips packages already carrying identical bytes, so a retry
   is safe.

@@ -21,6 +21,11 @@ on:
         type: boolean
         default: true
         required: true
+      verify_install:
+        description: Verify a fresh install from Forgejo after publishing
+        type: boolean
+        default: true
+        required: true
 
 permissions:
   contents: read
@@ -289,4 +294,5 @@ jobs:
     uses: ./.github/workflows/publish.yml
     with:
       run_id: ${{ github.run_id }}
+      verify_install: ${{ inputs.verify_install }}
     secrets: inherit

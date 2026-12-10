@@ -10,6 +10,11 @@ on:
         description: Run ID of a Fork release build whose artifacts should be published
         type: string
         required: true
+      verify_install:
+        description: Verify a fresh install from Forgejo after publishing
+        type: boolean
+        default: true
+        required: true
 
 permissions:
   contents: read
@@ -20,4 +25,5 @@ jobs:
     uses: ./.github/workflows/publish.yml
     with:
       run_id: ${{ inputs.run_id }}
+      verify_install: ${{ inputs.verify_install }}
     secrets: inherit

@@ -10,6 +10,11 @@ on:
         description: Build run whose artifacts are published
         type: string
         required: true
+      verify_install:
+        description: Verify the published registry closure with a fresh install
+        type: boolean
+        default: true
+        required: false
 
 permissions:
   contents: read
@@ -117,6 +122,7 @@ jobs:
             --dir dist/npm-vendor \
             --dir dist/npm
       - name: Verify the published install
+        if: ${{ inputs.verify_install }}
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
