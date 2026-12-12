@@ -46,8 +46,12 @@ node scripts/delete-forgejo-packages.mjs --type generic --name deepseek-harness 
 
 ## Publishing locally
 
-When the GitHub-hosted runner's upload path to Forgejo is slow, download the
-completed build artifacts and publish them from your own machine:
+Generic package uploads stream each file from disk and retry a request that
+moves no bytes for ten minutes, so a slow runner link no longer hits an HTTP
+client's response-header deadline. A file that already exists is skipped, so a
+re-run finishes a partial upload. When the runner's upload path still makes a
+build impractical, download the completed build artifacts and publish them from
+your own machine:
 
 ```sh
 gh run download <run-id> -R indiv1d/dsh-release -n npm-tarballs      -D artifacts
